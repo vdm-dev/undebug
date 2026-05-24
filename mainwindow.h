@@ -55,6 +55,8 @@
 
 #include "qdia.h"
 
+#include "libraryloader.h"
+
 class MdiChild;
 class Path;
 
@@ -73,13 +75,18 @@ class MainWindow : public QMainWindow
 public:
     MainWindow();
 
-    bool openFile(const QString &fileName);
+    bool openFile(const QString& fileName);
     void closeFile();
+
+signals:
+    void libraryStatusChanged(bool loaded);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
 
 private slots:
+    void loadLibraryFromFile();
+    void loadLibrary();
     void open();
     void save();
     void saveAs();
@@ -122,12 +129,15 @@ private:
     void addSymbolFunctions(IDiaSymbol* compiland, QTreeWidgetItem* parent);
 
 private:
-    QMdiArea *mdiArea;
+    QMdiArea *_mdiArea;
 
     QMenu *windowMenu;
+
+    QAction* _actionLoadLibrary;
+    QAction* _actionOpen;
+
     QAction *newAct;
     QAction *saveAct;
-    QAction *saveAsAct;
     QAction *recentFileActs[MaxRecentFiles];
     QAction *recentFileSeparator;
     QAction *recentFileSubMenuAct;
@@ -151,6 +161,8 @@ private:
     QTreeWidget* _treeUserTypes;
 
 private:
+    LibraryLoader _loader;
+
     HMODULE _library;
     IDiaDataSource* _diaDataSource;
     IDiaSession* _diaSession;

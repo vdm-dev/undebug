@@ -3,13 +3,15 @@
 #include <QtWidgets>
 #include <QDebug>
 #include <QMap>
+#include <QTimer>
+#include <QMessageBox>
 
 #include "mdichild.h"
 #include "path.h"
 
 
 MainWindow::MainWindow()
-    : mdiArea(new QMdiArea)
+    : _mdiArea(new QMdiArea)
     , _library(NULL)
     , _diaDataSource(NULL)
     , _diaSession(NULL)
@@ -23,11 +25,10 @@ MainWindow::MainWindow()
     createDockedTree(&_treeUserTypes, "UDTs", QStringList({"Type", "Description"}));
 
 
-    mdiArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    mdiArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    setCentralWidget(mdiArea);
-    connect(mdiArea, &QMdiArea::subWindowActivated,
-            this, &MainWindow::updateMenus);
+    _mdiArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    _mdiArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setCentralWidget(_mdiArea);
+    connect(_mdiArea, &QMdiArea::subWindowActivated, this, &MainWindow::updateMenus);
 
     createActions();
     createStatusBar();
@@ -36,18 +37,61 @@ MainWindow::MainWindow()
     readSettings();
 
     setWindowTitle("UnDebug");
+
+    QTimer::singleShot(0, this, &MainWindow::loadLibrary);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    mdiArea->closeAllSubWindows();
-    if (mdiArea->currentSubWindow()) {
+    _mdiArea->closeAllSubWindows();
+    if (_mdiArea->currentSubWindow()) {
         event->ignore();
     } else {
         closeFile();
         writeSettings();
         event->accept();
     }
+}
+
+void MainWindow::loadLibraryFromFile()
+{
+#ifdef Q_OS_WIN64
+    const QString title = tr("DIA Library (64-bit)");
+#else
+    const QString title = tr("DIA Library (32-bit)");
+#endif
+
+    const QString filter = tr("DIA DLL (msdia*.dll)");
+    const QString fileName = QFileDialog::getOpenFileName(this, title, _loader.fileName(), filter);
+    if (fileName.isEmpty())
+        return;
+
+    _loader.setFileName(fileName);
+    QTimer::singleShot(0, this, &MainWindow::loadLibrary);
+}
+
+void MainWindow::loadLibrary()
+{
+    bool loaded = _loader.load();
+    emit libraryStatusChanged(loaded);
+
+    if (loaded)
+    {
+        statusBar()->showMessage(tr("DIA Library: %1").arg(_loader.absolutePath()), 10000);
+        return;
+    }
+
+    const QString title = tr("DIA Library");
+    const QString text = tr(
+        "Unable to load Microsoft DIA Library.\n"
+        "Reason: %1\n"
+        "Current location: '%2'\n"
+        "Do you want to specify the proper location?").arg(_loader.error(), _loader.fileName());
+
+    auto yes = QMessageBox::Yes;
+    auto no = QMessageBox::No;
+    if (QMessageBox::critical(this, title, text, yes | no, no) == yes)
+        loadLibraryFromFile();
 }
 
 void MainWindow::open()
@@ -57,7 +101,7 @@ void MainWindow::open()
         openFile(fileName);
 }
 
-bool MainWindow::openFile(const QString &fileName)
+bool MainWindow::openFile(const QString& fileName)
 {
     closeFile();
 
@@ -291,10 +335,7 @@ void MainWindow::updateMenus()
 {
     bool hasMdiChild = (activeMdiChild() != nullptr);
     saveAct->setEnabled(hasMdiChild);
-    saveAsAct->setEnabled(hasMdiChild);
-#ifndef QT_NO_CLIPBOARD
     pasteAct->setEnabled(hasMdiChild);
-#endif
     closeAct->setEnabled(hasMdiChild);
     closeAllAct->setEnabled(hasMdiChild);
     tileAct->setEnabled(hasMdiChild);
@@ -324,7 +365,7 @@ void MainWindow::updateWindowMenu()
     windowMenu->addAction(previousAct);
     windowMenu->addAction(windowMenuSeparatorAct);
 
-    QList<QMdiSubWindow *> windows = mdiArea->subWindowList();
+    QList<QMdiSubWindow *> windows = _mdiArea->subWindowList();
     windowMenuSeparatorAct->setVisible(!windows.isEmpty());
 
     for (int i = 0; i < windows.size(); ++i) {
@@ -340,7 +381,7 @@ void MainWindow::updateWindowMenu()
                               .arg(child->userFriendlyCurrentFile());
         }
         QAction *action = windowMenu->addAction(text, mdiSubWindow, [this, mdiSubWindow]() {
-            mdiArea->setActiveSubWindow(mdiSubWindow);
+            _mdiArea->setActiveSubWindow(mdiSubWindow);
         });
         action->setCheckable(true);
         action ->setChecked(child == activeMdiChild());
@@ -350,7 +391,7 @@ void MainWindow::updateWindowMenu()
 MdiChild *MainWindow::createMdiChild()
 {
     MdiChild *child = new MdiChild;
-    mdiArea->addSubWindow(child);
+    _mdiArea->addSubWindow(child);
 
 #ifndef QT_NO_CLIPBOARD
     connect(child, &QTextEdit::copyAvailable, cutAct, &QAction::setEnabled);
@@ -383,30 +424,34 @@ void MainWindow::createDockedTree(QTreeWidget** widget, const QString& name,
 
 void MainWindow::createActions()
 {
+    const QIcon loadLibraryIcon(":/images/open_library.png");
+    _actionLoadLibrary = new QAction(loadLibraryIcon, tr("Load &DIA Library..."), this);
+    connect(_actionLoadLibrary, &QAction::triggered, this, &MainWindow::loadLibraryFromFile);
+    connect(this, &MainWindow::libraryStatusChanged, _actionLoadLibrary, &QAction::setDisabled);
+
+    const QIcon openIcon(":/images/open.png");
+    _actionOpen = new QAction(openIcon, tr("&Open..."), this);
+    _actionOpen->setShortcuts(QKeySequence::Open);
+    _actionOpen->setStatusTip(tr("Open an existing file"));
+    connect(_actionOpen, &QAction::triggered, this, &MainWindow::open);
+    connect(this, &MainWindow::libraryStatusChanged, _actionOpen, &QAction::setEnabled);
+
     QMenu *fileMenu = menuBar()->addMenu(tr("&File"));
     QToolBar *fileToolBar = addToolBar(tr("File"));
 
-    const QIcon openIcon = QIcon::fromTheme("document-open", QIcon(":/images/open.png"));
-    QAction *openAct = new QAction(openIcon, tr("&Open..."), this);
-    openAct->setShortcuts(QKeySequence::Open);
-    openAct->setStatusTip(tr("Open an existing file"));
-    connect(openAct, &QAction::triggered, this, &MainWindow::open);
-    fileMenu->addAction(openAct);
-    fileToolBar->addAction(openAct);
+    fileMenu->addAction(_actionLoadLibrary);
+    fileMenu->addSeparator();
+    fileMenu->addAction(_actionOpen);
+    fileToolBar->addAction(_actionOpen);
 
-    const QIcon saveIcon = QIcon::fromTheme("document-save", QIcon(":/images/save.png"));
+    const QIcon saveIcon(":/images/save.png");
     saveAct = new QAction(saveIcon, tr("&Save"), this);
     saveAct->setShortcuts(QKeySequence::Save);
     saveAct->setStatusTip(tr("Save the document to disk"));
     connect(saveAct, &QAction::triggered, this, &MainWindow::save);
-    fileToolBar->addAction(saveAct);
+    connect(this, &MainWindow::libraryStatusChanged, saveAct, &QAction::setEnabled);
 
-    const QIcon saveAsIcon = QIcon::fromTheme("document-save-as");
-    saveAsAct = new QAction(saveAsIcon, tr("Save &As..."), this);
-    saveAsAct->setShortcuts(QKeySequence::SaveAs);
-    saveAsAct->setStatusTip(tr("Save the document under a new name"));
-    connect(saveAsAct, &QAction::triggered, this, &MainWindow::saveAs);
-    fileMenu->addAction(saveAsAct);
+    fileToolBar->addAction(saveAct);
 
     fileMenu->addSeparator();
 
@@ -437,7 +482,7 @@ void MainWindow::createActions()
     QMenu *editMenu = menuBar()->addMenu(tr("&Edit"));
     QToolBar *editToolBar = addToolBar(tr("Edit"));
 
-    const QIcon cutIcon = QIcon::fromTheme("edit-cut", QIcon(":/images/cut.png"));
+    const QIcon cutIcon(":/images/cut.png");
     cutAct = new QAction(cutIcon, tr("Cu&t"), this);
     cutAct->setShortcuts(QKeySequence::Cut);
     cutAct->setStatusTip(tr("Cut the current selection's contents to the "
@@ -446,7 +491,7 @@ void MainWindow::createActions()
     editMenu->addAction(cutAct);
     editToolBar->addAction(cutAct);
 
-    const QIcon copyIcon = QIcon::fromTheme("edit-copy", QIcon(":/images/copy.png"));
+    const QIcon copyIcon(":/images/copy.png");
     copyAct = new QAction(copyIcon, tr("&Copy"), this);
     copyAct->setShortcuts(QKeySequence::Copy);
     copyAct->setStatusTip(tr("Copy the current selection's contents to the "
@@ -455,7 +500,7 @@ void MainWindow::createActions()
     editMenu->addAction(copyAct);
     editToolBar->addAction(copyAct);
 
-    const QIcon pasteIcon = QIcon::fromTheme("edit-paste", QIcon(":/images/paste.png"));
+    const QIcon pasteIcon(":/images/paste.png");
     pasteAct = new QAction(pasteIcon, tr("&Paste"), this);
     pasteAct->setShortcuts(QKeySequence::Paste);
     pasteAct->setStatusTip(tr("Paste the clipboard's contents into the current "
@@ -471,30 +516,30 @@ void MainWindow::createActions()
     closeAct = new QAction(tr("Cl&ose"), this);
     closeAct->setStatusTip(tr("Close the active window"));
     connect(closeAct, &QAction::triggered,
-            mdiArea, &QMdiArea::closeActiveSubWindow);
+            _mdiArea, &QMdiArea::closeActiveSubWindow);
 
     closeAllAct = new QAction(tr("Close &All"), this);
     closeAllAct->setStatusTip(tr("Close all the windows"));
-    connect(closeAllAct, &QAction::triggered, mdiArea, &QMdiArea::closeAllSubWindows);
+    connect(closeAllAct, &QAction::triggered, _mdiArea, &QMdiArea::closeAllSubWindows);
 
     tileAct = new QAction(tr("&Tile"), this);
     tileAct->setStatusTip(tr("Tile the windows"));
-    connect(tileAct, &QAction::triggered, mdiArea, &QMdiArea::tileSubWindows);
+    connect(tileAct, &QAction::triggered, _mdiArea, &QMdiArea::tileSubWindows);
 
     cascadeAct = new QAction(tr("&Cascade"), this);
     cascadeAct->setStatusTip(tr("Cascade the windows"));
-    connect(cascadeAct, &QAction::triggered, mdiArea, &QMdiArea::cascadeSubWindows);
+    connect(cascadeAct, &QAction::triggered, _mdiArea, &QMdiArea::cascadeSubWindows);
 
     nextAct = new QAction(tr("Ne&xt"), this);
     nextAct->setShortcuts(QKeySequence::NextChild);
     nextAct->setStatusTip(tr("Move the focus to the next window"));
-    connect(nextAct, &QAction::triggered, mdiArea, &QMdiArea::activateNextSubWindow);
+    connect(nextAct, &QAction::triggered, _mdiArea, &QMdiArea::activateNextSubWindow);
 
     previousAct = new QAction(tr("Pre&vious"), this);
     previousAct->setShortcuts(QKeySequence::PreviousChild);
     previousAct->setStatusTip(tr("Move the focus to the previous "
                                  "window"));
-    connect(previousAct, &QAction::triggered, mdiArea, &QMdiArea::activatePreviousSubWindow);
+    connect(previousAct, &QAction::triggered, _mdiArea, &QMdiArea::activatePreviousSubWindow);
 
     windowMenuSeparatorAct = new QAction(this);
     windowMenuSeparatorAct->setSeparator(true);
@@ -510,6 +555,10 @@ void MainWindow::createStatusBar()
 void MainWindow::readSettings()
 {
     QSettings settings(qApp->applicationDirPath() + "/undebug.ini", QSettings::IniFormat);
+
+    const auto libraryPath = settings.value("libraryPath", "msdia140.dll").toString();
+    _loader.setFileName(libraryPath);
+
     const QByteArray geometry = settings.value("geometry", QByteArray()).toByteArray();
     if (geometry.isEmpty()) {
         const QRect availableGeometry = screen()->availableGeometry();
@@ -524,12 +573,13 @@ void MainWindow::readSettings()
 void MainWindow::writeSettings()
 {
     QSettings settings(qApp->applicationDirPath() + "/undebug.ini", QSettings::IniFormat);
+    settings.setValue("libraryPath", _loader.fileName());
     settings.setValue("geometry", saveGeometry());
 }
 
 MdiChild *MainWindow::activeMdiChild() const
 {
-    if (QMdiSubWindow *activeSubWindow = mdiArea->activeSubWindow())
+    if (QMdiSubWindow *activeSubWindow = _mdiArea->activeSubWindow())
         return qobject_cast<MdiChild *>(activeSubWindow->widget());
     return nullptr;
 }
@@ -538,7 +588,7 @@ QMdiSubWindow *MainWindow::findMdiChild(const QString &fileName) const
 {
     QString canonicalFilePath = QFileInfo(fileName).canonicalFilePath();
 
-    const QList<QMdiSubWindow *> subWindows = mdiArea->subWindowList();
+    const QList<QMdiSubWindow *> subWindows = _mdiArea->subWindowList();
     for (QMdiSubWindow *window : subWindows) {
         MdiChild *mdiChild = qobject_cast<MdiChild *>(window->widget());
         if (mdiChild->currentFile() == canonicalFilePath)
